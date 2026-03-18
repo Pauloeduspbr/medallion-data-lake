@@ -1,0 +1,111 @@
+version: 2
+
+sources:
+  - name: bronze
+    description: "Raw ingestion layer -- data as received from source systems."
+    database: "{{ env_var('DBT_DATABASE', 'data_lake') }}"
+    schema: bronze
+    tables:
+      - name: raw_transactions
+        description: >
+          Raw transaction records ingested from core banking and e-commerce
+          systems.  No transformations applied; includes Bronze metadata columns.
+        columns:
+          - name: transaction_id
+            description: "Unique transaction identifier from source system."
+          - name: customer_id
+            description: "Customer identifier."
+          - name: amount
+            description: "Transaction amount in the original currency."
+          - name: currency
+            description: "ISO 4217 currency code."
+          - name: transaction_date
+            description: "Date the transaction occurred."
+          - name: _ingestion_ts
+            description: "UTC timestamp when the record was ingested into Bronze."
+          - name: _batch_id
+            description: "Unique identifier for the ingestion batch."
+          - name: _source_system
+            description: "Source system that produced this record."
+
+models:
+  - name: bronze_to_silver
+    description: >
+      Silver-layer transactions: deduplicated, typed, quality-filtered, and
+      enriched with computed columns (net_amount, normalised status).
+    columns:
+      - name: transaction_id
+        description: "Primary key."
+        tests:
+          - unique
+          - not_null
+      - name: customer_id
+        description: "Foreign key to the customer dimension."
+        tests:
+          - not_null
+      - name: amount
+        description: "Original transaction amount."
+        tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              expression: "> 0"
+      - name: currency
+        description: "ISO 4217 currency code (3 characters)."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 3
+              max_value: 3
+              where: "length(currency)"
+      - name: net_amount
+        description: "Computed: amount - discount + tax."
+        tests:
+          - not_null
+      - name: status
+        description: "Normalised transaction status."
+        tests:
+          - not_null
+          - accepted_values:
+              values:
+                - completed
+                - pending
+                - failed
+                - refunded
+                - unknown
+      - name: transaction_date
+        description: "Transaction date (no future dates allowed)."
+        tests:
+          - not_null
+
+  - name: silver_to_gold
+    description: >
+      Gold-layer daily revenue summary by product category, currency, and
+      payment method.  Includes running totals and rolling averages for
+      BI consumption.
+    columns:
+      - name: transaction_date
+        description: "Aggregation date."
+        tests:
+          - not_null
+      - name: product_category
+        description: "Product category dimension."
+        tests:
+          - not_null
+      - name: transaction_count
+        description: "Number of completed transactions."
+        tests:
+          - dbt_utils.expression_is_true:
+              expression: ">= 0"
+      - name: gross_revenue
+        description: "Sum of transaction amounts."
+        tests:
+          - not_null
+      - name: net_revenue
+        description: "Sum of net amounts (amount - discount + tax)."
+        tests:
+          - not_null
+      - name: unique_customers
+        description: "Distinct customer count for the day."
+        tests:
+          - dbt_utils.expression_is_true:
+              expression: ">= 0"

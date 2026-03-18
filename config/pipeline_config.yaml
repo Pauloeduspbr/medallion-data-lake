@@ -1,0 +1,231 @@
+# =============================================================================
+# Medallion Pipeline Configuration
+# =============================================================================
+#
+# This file drives the entire pipeline.  Each entry under `tables` defines
+# a source, its quality checks, transformation rules, and Gold-layer outputs.
+#
+# Environment variables can be interpolated with ${VAR_NAME} syntax when
+# loaded through the Airflow DAG (which resolves them at runtime).
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Global settings
+# ---------------------------------------------------------------------------
+schedule: "0 6 * * *"          # Daily at 06:00 UTC (cron expression)
+environment: dev               # dev | staging | prod
+
+# ---------------------------------------------------------------------------
+# Storage paths (layer roots)
+# ---------------------------------------------------------------------------
+storage:
+  bronze: "s3://medallion-bronze"
+  silver: "s3://medallion-silver"
+  gold: "s3://medallion-gold"
+
+  # Local development overrides (used with docker-compose + MinIO):
+  # bronze: "s3://medallion-bronze"    # MinIO endpoint set via AWS_ENDPOINT_URL
+  # silver: "s3://medallion-silver"
+  # gold:   "s3://medallion-gold"
+
+# ---------------------------------------------------------------------------
+# Table definitions
+# ---------------------------------------------------------------------------
+tables:
+
+  # -------------------------------------------------------------------------
+  # transactions -- core banking transaction feed
+  # -------------------------------------------------------------------------
+  - name: transactions
+    description: "Core banking transaction records"
+    owner: data-engineering
+
+    source:
+      system: core_banking
+      format: csv
+      path: "/data/sources/transactions/latest.csv"
+      delimiter: ","
+      encoding: utf-8
+
+    # Bronze quality checks (run after ingestion)
+    bronze_quality_checks:
+      - type: completeness
+        column: transaction_id
+        threshold: 1.0
+      - type: completeness
+        column: amount
+        threshold: 0.99
+
+    # Silver transformation options
+    dedup_keys:
+      - transaction_id
+    schema_enforcement: true
+    schema_evolution: false
+    quality_threshold: 0.95
+
+    null_handling:
+      currency: "USD"             # Default currency if missing
+      discount_amount: 0.0
+      tax_amount: 0.0
+
+    type_overrides:
+      amount: "float64"
+      discount_amount: "float64"
+      tax_amount: "float64"
+      transaction_date: "datetime64"
+
+    # Silver quality checks (run after transformation)
+    silver_quality_checks:
+      - type: completeness
+        column: transaction_id
+        threshold: 1.0
+      - type: uniqueness
+        column: transaction_id
+        threshold: 1.0
+      - type: validity
+        column: amount
+        rule: positive
+        threshold: 0.99
+      - type: validity
+        column: currency
+        rule: regex
+        pattern: "^[A-Z]{3}$"
+        threshold: 1.0
+
+    # Gold aggregation definitions
+    gold:
+      metrics:
+        - name: daily_revenue
+          dimensions:
+            - transaction_date
+            - currency
+            - product_category
+          measures:
+            amount: sum
+            transaction_id: count
+          date_column: transaction_date
+          grain: daily
+
+        - name: monthly_revenue
+          dimensions:
+            - transaction_date
+            - currency
+          measures:
+            amount: sum
+            transaction_id: count
+          date_column: transaction_date
+          grain: monthly
+
+  # -------------------------------------------------------------------------
+  # customers -- CRM customer master
+  # -------------------------------------------------------------------------
+  - name: customers
+    description: "CRM customer master data (SCD Type 2)"
+    owner: data-engineering
+
+    source:
+      system: crm
+      format: database
+      connection_string: "postgresql://medallion:medallion@postgres:5432/medallion"
+      query: >
+        SELECT customer_id, first_name, last_name, email, phone,
+               address_line1, city, state, country, postal_code,
+               segment, lifetime_value, created_at, updated_at
+        FROM customers
+        WHERE updated_at > :last_run
+
+    bronze_quality_checks:
+      - type: completeness
+        column: customer_id
+        threshold: 1.0
+      - type: completeness
+        column: email
+        threshold: 0.95
+
+    dedup_keys:
+      - customer_id
+    schema_enforcement: true
+    schema_evolution: true
+    quality_threshold: 0.95
+
+    # SCD Type 2 for slowly changing dimensions
+    scd_type_2_keys:
+      - customer_id
+
+    null_handling:
+      phone: "unknown"
+      address_line1: "unknown"
+      segment: "unclassified"
+
+    type_overrides:
+      lifetime_value: "float64"
+      created_at: "datetime64"
+      updated_at: "datetime64"
+
+    silver_quality_checks:
+      - type: completeness
+        column: customer_id
+        threshold: 1.0
+      - type: uniqueness
+        column: customer_id
+        threshold: 1.0
+      - type: validity
+        column: email
+        rule: regex
+        pattern: "^[\\w.+-]+@[\\w-]+\\.[\\w.]+$"
+        threshold: 0.90
+
+    gold:
+      metrics:
+        - name: customer_segments
+          dimensions:
+            - segment
+            - country
+          measures:
+            customer_id: count
+            lifetime_value: sum
+
+  # -------------------------------------------------------------------------
+  # products -- e-commerce product catalog
+  # -------------------------------------------------------------------------
+  - name: products
+    description: "Product catalog feed"
+    owner: data-engineering
+
+    source:
+      system: ecommerce
+      format: json
+      path: "/data/sources/products/catalog.jsonl"
+      lines: true
+
+    bronze_quality_checks:
+      - type: completeness
+        column: product_id
+        threshold: 1.0
+
+    dedup_keys:
+      - product_id
+    schema_enforcement: true
+    schema_evolution: true
+    quality_threshold: 0.90
+
+    null_handling:
+      description: "No description available"
+
+    silver_quality_checks:
+      - type: completeness
+        column: product_id
+        threshold: 1.0
+      - type: validity
+        column: price
+        rule: positive
+        threshold: 0.99
+
+    gold:
+      metrics:
+        - name: product_category_summary
+          dimensions:
+            - category
+          measures:
+            product_id: count
+            price: mean

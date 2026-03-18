@@ -1,0 +1,92 @@
+# =============================================================================
+# Medallion Data Lake -- .gitignore
+# =============================================================================
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+*.whl
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.settings/
+
+# OS
+.DS_Store
+Thumbs.db
+*.tmp
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+service-account.json
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform.lock.hcl
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Airflow
+airflow.db
+airflow.cfg
+webserver_config.py
+logs/
+
+# dbt
+target/
+dbt_packages/
+dbt_modules/
+
+# Data files (never commit data)
+*.csv
+*.parquet
+*.json
+!config/*.yaml
+!config/*.json
+!models/**/*.yml
+!models/**/*.sql
+data/
+output/
+tmp/
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+*.cover
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Docker
+docker-compose.override.yml
+
+# Catalog persistence (local dev)
+catalog.json

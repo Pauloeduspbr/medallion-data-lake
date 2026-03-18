@@ -1,0 +1,83 @@
+# =============================================================================
+# Medallion Data Lake -- Local Development Environment
+# =============================================================================
+#
+# Services:
+#   - MinIO   : S3-compatible object storage (Bronze/Silver/Gold buckets)
+#   - PostgreSQL : Metadata store and source database for testing
+#   - MinIO-init : One-shot container that creates the default buckets
+#
+# Usage:
+#   docker-compose up -d
+#   docker-compose logs -f
+#   docker-compose down -v   # tear down with volumes
+# =============================================================================
+
+version: "3.9"
+
+services:
+  # ---------------------------------------------------------------------------
+  # MinIO -- S3-compatible object storage
+  # ---------------------------------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: medallion-minio
+    ports:
+      - "9000:9000"    # S3 API
+      - "9001:9001"    # Web console
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # MinIO bucket initialisation (one-shot)
+  # ---------------------------------------------------------------------------
+  minio-init:
+    image: minio/mc:latest
+    container_name: medallion-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 minioadmin minioadmin &&
+        mc mb --ignore-existing local/medallion-bronze &&
+        mc mb --ignore-existing local/medallion-silver &&
+        mc mb --ignore-existing local/medallion-gold &&
+        mc anonymous set download local/medallion-gold &&
+        echo 'Buckets created successfully.'
+      "
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL -- Metadata store & test source database
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: medallion-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: medallion
+      POSTGRES_PASSWORD: medallion
+      POSTGRES_DB: medallion
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medallion"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  minio_data:
+    driver: local
+  postgres_data:
+    driver: local
